@@ -1,0 +1,70 @@
+#!/bin/sh
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+LOCK=/etc/lte-block
+OK=/tmp/lte-ok
+STAGE=/tmp/lite_watchdog_stage
+
+if [ "$1" = check ]; then
+    [ -d "$LOCK" ] || exit 0
+
+    if [ -s /tmp/lite_watchdog_gcnt ] ||
+       ! ping -I usb0 -c 1 -W 4 77.88.8.8 >/dev/null 2>&1
+    then
+        rm -f "$OK"
+        exit 0
+    fi
+
+    echo x >> "$OK"
+
+    if [ "$(wc -l < "$OK")" -ge 10 ]; then
+        rm -f "$OK"
+        rmdir "$LOCK" &&
+        logger -t LTE-RECOVERY "Internet stable. Protection cleared"
+    fi
+
+    exit 0
+fi
+
+[ "$ACTION:$PHASE" = "wan:post" ] || exit 0
+[ -d "$LOCK" ] && exit 0
+[ -f "$STAGE" ] || exit 0
+
+NOW=$(cut -d. -f1 /proc/uptime)
+
+if ! read START STATE < "$STAGE"; then
+    echo "$NOW wait" > "$STAGE"
+    logger -t LTE-RECOVERY "Recovery timer started"
+    exit 0
+fi
+
+AGE=$((NOW-START))
+
+if [ "$STATE" = wait ] && [ "$AGE" -ge 540 ]; then
+    echo "$START sent" > "$STAGE" || exit 1
+
+    logger -t LTE-RECOVERY "Requesting LTE modem restart"
+
+    if [ -c /dev/ttyUSB2 ]; then
+        /usr/bin/sms_tool -d /dev/ttyUSB2 at 'AT+CFUN=1,1' \
+            </dev/null >/dev/null 2>&1 &
+    else
+        logger -t LTE-RECOVERY "Modem port unavailable"
+    fi
+
+    exit 0
+fi
+
+if [ "$STATE" = sent ] && [ "$AGE" -ge 1440 ]; then
+    mkdir "$LOCK" || exit 1
+    rm -f "$OK"
+
+    logger -t LTE-RECOVERY "Router restart. Protection enabled"
+
+    sync
+    sleep 3
+    /sbin/reboot
+fi
+
+exit 0
